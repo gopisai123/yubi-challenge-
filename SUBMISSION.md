@@ -1,8 +1,8 @@
 # Yubi Safety Intelligence — Challenge Submission
 
-**Candidate Name:** `[CANDIDATE_NAME]`  
-**Roll Number:** `[ROLL_NUMBER]`  
-**GitHub Repository:** `[GITHUB_URL]`  
+**Candidate Name:** `[Janga Gopi Sai]`  
+**Roll Number:** `[23BCE1286]`  
+**GitHub Repository:** `[https://github.com/gopisai123/Yubi-Safety-Intelligence]`  
 **Final Commit SHA:** `[FINAL_COMMIT_SHA]`  
 
 ## 1. Problem Definition
