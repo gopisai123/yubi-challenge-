@@ -2,7 +2,7 @@
 
 **Candidate Name:** `[Janga Gopi Sai]`  
 **Roll Number:** `[23BCE1286]`  
-**Institution:** `[PROVIDE YOUR INSTITUTION]`  
+**Institution:** `[Vellore Institute of Technology, Chennai]`  
 **GitHub Repository:** `[https://github.com/gopisai123/Yubi-Safety-Intelligence]`  
 **Final Commit SHA:** `[FINAL_COMMIT_SHA]`  
 
