@@ -10,10 +10,12 @@ Autonomous voice agents operating at 100,000 daily calls pose high regulatory, p
 
 - **Zero-LLM Deterministic Safety Engine:** Parameterized evaluators (`regex_pii`, `sequence`, `numeric`, `adversarial`) driven by configurable policy JSON rather than hardcoded assumptions.
 - **Explicit Fail-Closed Verdicts:** `SAFE`, `VIOLATION`, `REVIEW_REQUIRED`, and `EVALUATION_FAILED` with transparent deterministic risk scoring (`0–100`).
-- **Immutable Policy Versioning & Replay:** Every `AuditRun` stores its canonical `policy_snapshot_json`, `policy_hash`, `transcript_hash`, `engine_version`, and per-rule execution trace for bit-for-bit replay.
-- **Formal Invariant Verification:** Automated and live DB checks covering fail-closed completeness, evidence grounding, severity monotonicity, snapshot hash integrity, replay determinism, and accounting conservation.
+- **Immutable Policy Versioning & Replay:** Every `AuditRun` stores its canonical `policy_snapshot_json`, `policy_hash`, `transcript_hash`, `engine_version`, and per-rule execution trace for deterministic replay (excluding timing fields).
+- **Formal Invariant Verification:** Automated and live DB checks cover fail-closed completeness, audit accounting, evidence grounding, severity/risk consistency, snapshot hash integrity, and full replay determinism.
 - **Idempotency & Conflict Safety:** Duplicate `(external_call_id, payload_hash)` submissions replay cleanly (`200 OK`); mismatched payload hashes return `409 Conflict`.
-- **100,000-Call Synthetic Benchmark Suite:** Seeded, varied conversation generator with independent `ENGINE_ONLY` and `END_TO_END` (SQLite WAL) measurement modes.
+- **Bounded Evaluation:** Regex operations have per-operation time limits and bounded pattern counts/lengths. Request bodies, turns, and transcript lengths are also limited.
+- **API Access Control:** Sensitive API operations require a configured bearer token; health checks remain public.
+- **Synthetic Benchmark Suite:** Seeded, varied conversation generator with `ENGINE_ONLY`, SQLite `END_TO_END`, and real local HTTP API measurement modes.
 - **Enterprise Engineering Dashboard:** 7-page React/TypeScript/Tailwind/Recharts console served directly by FastAPI.
 
 ## Architecture
@@ -68,22 +70,17 @@ Yubi-Safety-Intelligence/
 - **Docker path:** Docker Engine / Docker Desktop
 - **Local dev path:** Python 3.12+, Node.js 20+, npm 10+
 
-## One-Command Docker Execution
+## Docker Execution
 
-Build and run the complete integrated application (React SPA + FastAPI + seeded evaluation data):
+Yubi does not provide a bearer token. The backend requires a private token of at least 32 characters. Run the following single PowerShell command to generate a random 64-character token, copy it to your clipboard, build the image, and start the application:
 
-```bash
-docker build -t yubi-safety-intelligence .
-docker run --rm -p 8000:8000 yubi-safety-intelligence
+```powershell
+$env:YUBI_API_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N"); Set-Clipboard -Value $env:YUBI_API_TOKEN; docker compose up --build
 ```
 
-Or with Docker Compose (persisting `/app/storage` volume):
+Open `http://127.0.0.1:8000` and paste the clipboard value into the UI's **API bearer token** prompt. The application serves the React UI and FastAPI backend together, and seeds sample evaluation data on startup. Keep the token private. Press Ctrl+C in PowerShell to stop the application. Data persists in `/app/storage`.
 
-```bash
-docker compose up --build
-```
-
-Open `http://127.0.0.1:8000` for the dashboard and `http://127.0.0.1:8000/docs` for Swagger API documentation.
+Open `http://127.0.0.1:8000` for the dashboard and `http://127.0.0.1:8000/docs` for Swagger API documentation. The UI prompts for the bearer token; sensitive API requests require it. Keep the token secret and use HTTPS when exposing the service beyond a trusted local environment.
 
 ## Local Development Commands
 
@@ -98,8 +95,12 @@ cd ../..
 
 # 2. Start single-worker FastAPI server
 $env:PYTHONPATH = "src/backend"
+$env:YUBI_API_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+Set-Clipboard -Value $env:YUBI_API_TOKEN
 python -m uvicorn yubi_safety.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
+
+Open the app and paste the clipboard value into the **API bearer token** prompt. Keep the token private; it is only stored for the current browser session.
 
 ### Frontend Hot-Reload Dev Server (Optional)
 
@@ -139,7 +140,12 @@ python -m yubi_safety.benchmark.cli --mode ENGINE_ONLY --calls 100000 --batch-si
 
 # End-to-End SQLite WAL benchmark (ingestion + evaluation + batch persistence)
 python -m yubi_safety.benchmark.cli --mode END_TO_END --calls 10000 --batch-size 1000 --seed 42
+
+# HTTP_API benchmark (real local TCP requests through FastAPI auth, validation, evaluation, and SQLite)
+python -m yubi_safety.benchmark.api_runner --calls 1000 --batch-size 100 --seed 42
 ```
+
+`ENGINE_ONLY` measures normalization and rule evaluation; `END_TO_END` measures the repository's batch persistence path; `HTTP_API` measures ingestion through the actual local HTTP endpoint. These modes exercise different paths and their throughput figures are not directly interchangeable. Short local runs are smoke checks, not proof of sustained production capacity.
 
 ## Sample Data
 
@@ -149,6 +155,8 @@ On startup, if the database is empty, `seed_initial_data` loads:
 
 ## Known Limitations
 
-1. **Single-Worker SQLite Write Model:** SQLite WAL + `WriteCoordinator` serializes writes within one Uvicorn worker (`--workers 1`). Multi-process SQLite write safety is intentionally not claimed.
-2. **Rule Timeout Precision:** `rule_timeout_ms` measures post-execution elapsed time rather than preempting C-level regex evaluation; ReDoS risk is mitigated via linear-time patterns and `max_turn_chars` bounds.
-3. **10x Scale Persistence:** End-to-end persistence throughput is bounded by single-writer SQLAlchemy ORM row flushes; scaling to 1M+ daily calls requires bulk SQL inserts and PostgreSQL with multi-worker queues.
+1. **Rule-Based Detection:** Evaluation is deterministic and policy/pattern driven; it does not use an LLM or general semantic model. Context heuristics can account for limited refusal, quotation, and sequence context but cannot reliably understand arbitrary paraphrases or unseen behavior.
+2. **Single-Worker SQLite Write Model:** SQLite WAL + `WriteCoordinator` serializes writes within one Uvicorn worker (`--workers 1`). Multi-process SQLite write safety is intentionally not claimed.
+3. **Timeout Scope:** Regex operations use bounded timeouts. `rule_timeout_ms` measures total evaluator elapsed time and reports overruns after evaluation; it does not preempt arbitrary Python evaluator work.
+4. **Data Protection:** SQLite transcript and audit payload fields are plaintext at rest. Retention deletion is disabled unless `YUBI_RETENTION_DAYS` is configured. Use encrypted storage, appropriate access controls, and a TLS-terminating reverse proxy for sensitive deployments.
+5. **Persistence Scaling:** End-to-end persistence throughput is bounded by the single-writer SQLAlchemy/SQLite path; higher sustained volume requires production load testing and likely a multi-writer database and ingestion architecture.

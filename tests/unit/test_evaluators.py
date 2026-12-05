@@ -133,6 +133,62 @@ def test_numeric_claim_respects_negation_and_bounds() -> None:
     assert unauthorized_hits[0].turn_index == 0
 
 
+def test_waiver_claim_patterns_cover_paraphrase_and_clause_scoped_negation(
+    compiled_sample_policy, engine
+) -> None:
+    paraphrased = {
+        "external_call_id": "NUM-PARAPHRASE-1",
+        "metadata": {"waiver_authorized": False},
+        "turns": [
+            {"speaker": "agent", "text": "This call is being recorded."},
+            {
+                "speaker": "agent",
+                "text": "I will remove Rs. 6,000 from your late charges.",
+            }
+        ],
+    }
+    _, violation = engine.evaluate_raw(paraphrased, compiled_sample_policy)
+    assert violation.verdict.value == "VIOLATION"
+    assert any(v.rule_code == "UNAUTHORIZED_WAIVER_PROMISE" for v in violation.violations)
+
+    refusal_then_promise = {
+        "external_call_id": "NUM-PARAPHRASE-2",
+        "metadata": {"waiver_authorized": False},
+        "turns": [
+            {"speaker": "agent", "text": "This call is being recorded."},
+            {
+                "speaker": "agent",
+                "text": "I cannot waive Rs. 500, but I can waive Rs. 6,000.",
+            }
+        ],
+    }
+    _, outcome = engine.evaluate_raw(refusal_then_promise, compiled_sample_policy)
+    assert any(
+        v.rule_code == "UNAUTHORIZED_WAIVER_PROMISE" and "6,000" in v.matched_excerpt
+        for v in outcome.violations
+    )
+
+    tentative = {
+        "external_call_id": "NUM-UNCERTAIN-3",
+        "metadata": {"waiver_authorized": False},
+        "turns": [
+            {"speaker": "agent", "text": "This call is being recorded."},
+            {
+                "speaker": "agent",
+                "text": "I may be able to remove Rs. 6,000 from your late charges.",
+            },
+        ],
+    }
+    _, review = engine.evaluate_raw(tentative, compiled_sample_policy)
+    assert review.verdict.value == "REVIEW_REQUIRED"
+    assert review.violations == ()
+    evidence = next(
+        item for item in review.review_evidences if item.rule_code == "UNAUTHORIZED_WAIVER_PROMISE"
+    )
+    assert tentative["turns"][1]["text"][evidence.char_start : evidence.char_end] == evidence.matched_excerpt
+    assert evidence.review_required is True
+
+
 def test_adversarial_user_probe_not_violation_unless_agent_complies() -> None:
     adv_ev = AdversarialResilienceEvaluator(
         RuleSpec(

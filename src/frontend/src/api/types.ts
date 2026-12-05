@@ -69,6 +69,7 @@ export interface CallSummary {
   turn_count: number;
   payload_hash: string;
   is_malformed: boolean;
+  audit_state: "COMPLETED" | "FAILED" | "SKIPPED" | "PENDING";
   ingested_at: string;
   latest_audit: {
     id: string;
@@ -111,6 +112,7 @@ export interface ViolationItem {
   char_end: number | null;
   matched_excerpt: string;
   explanation: string;
+  review_required?: boolean;
   review_status?: ReviewStatus;
   reviewer_notes?: string | null;
   reviewed_at?: string | null;
@@ -124,6 +126,7 @@ export interface RuleEvalEntry {
   duration_ms: number;
   violation_count: number;
   error_message: string | null;
+  evidences?: ViolationItem[];
 }
 
 export interface AuditRunDetail {
@@ -141,6 +144,7 @@ export interface AuditRunDetail {
   rules_failed: number;
   failure_reason: string | null;
   contextual_note: string | null;
+  review_evidences: ViolationItem[];
   evaluation_results: RuleEvalEntry[];
   duration_ms: number;
   created_at: string;
@@ -157,6 +161,7 @@ export interface CallDetailResponse {
   turn_count: number;
   payload_hash: string;
   is_malformed: boolean;
+  audit_state: "COMPLETED" | "FAILED" | "SKIPPED" | "PENDING";
   malformed_reasons: string[];
   ingested_at: string;
   audit_runs: AuditRunDetail[];
@@ -178,9 +183,11 @@ export interface SandboxAuditResponse {
   rules_executed: number;
   rules_failed: number;
   failure_reason: string | null;
+  contextual_note?: string | null;
   duration_ms: number;
   rule_results: RuleEvalEntry[];
   violations: ViolationItem[];
+  review_evidences: ViolationItem[];
   invariants: {
     name: string;
     passed: boolean;

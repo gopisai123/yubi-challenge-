@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -88,7 +89,8 @@ class InvariantVerifier:
         # 3. Evidence Grounding
         ground_ok = True
         ground_ce: list[str] = []
-        for idx, v in enumerate(outcome.violations):
+        grounded_items = (*outcome.violations, *outcome.review_evidences)
+        for idx, v in enumerate(grounded_items):
             if not self._is_evidence_grounded(call, v):
                 ground_ok = False
                 ground_ce.append(f"{outcome.external_call_id}:violation[{idx}]({v.rule_code})")
@@ -97,7 +99,7 @@ class InvariantVerifier:
                 name="EVIDENCE_GROUNDING",
                 description="Every violation must reference a valid turn index and exact verbatim substring from that turn.",
                 passed=ground_ok,
-                checked_count=len(outcome.violations),
+                checked_count=len(grounded_items),
                 counterexamples=tuple(ground_ce),
             )
         )
@@ -147,6 +149,7 @@ class InvariantVerifier:
             and replay.max_severity == outcome.max_severity
             and replay.policy_hash == outcome.policy_hash
             and replay.violations == outcome.violations
+            and replay.review_evidences == outcome.review_evidences
         )
         results.append(
             InvariantCheckResult(
@@ -177,45 +180,81 @@ class InvariantVerifier:
 
     def verify_persisted_records(
         self,
-        records: list[dict[str, Any]],
+        records: Iterable[dict[str, Any]],
         *,
-        total_distinct_audited_calls: int | None = None,
+        call_accounting: dict[str, Any] | None = None,
     ) -> list[InvariantCheckResult]:
         """Verify invariants across persisted DB records (calls + audit runs + violations).
 
-        Each item in `records` contains serialized call, audit_run, and violation dicts.
+        Records may be streamed; call-level accounting is supplied separately so
+        transcripts and all ORM entities do not need to be held in memory together.
         """
         fc_ce: list[str] = []
+        masking_ce: list[str] = []
         ground_ce: list[str] = []
         hash_ce: list[str] = []
         replay_ce: list[str] = []
         sev_ce: list[str] = []
-        verdict_counts: dict[str, int] = {v.value: 0 for v in Verdict}
         total_violations_checked = 0
+        audit_status_counts: dict[str, int] = {}
+        record_count = 0
+
+        def append_example(target: list[str], example: str) -> None:
+            if len(target) < 10:
+                target.append(example)
 
         for rec in records:
+            record_count += 1
             call_dict = rec["call"]
             audit = rec["audit"]
             violations = rec["violations"]
+            review_evidences = audit.get("review_evidences", [])
+            rule_results = audit.get("evaluation_results", [])
             ext_id = call_dict["external_call_id"]
             verdict_val = audit["verdict"]
-            verdict_counts[verdict_val] = verdict_counts.get(verdict_val, 0) + 1
+            audit_status = audit.get("status", "UNKNOWN")
+            audit_status_counts[audit_status] = audit_status_counts.get(audit_status, 0) + 1
 
             # 1. Fail-closed completeness
+            mandatory_active_count = sum(
+                1
+                for rule in audit["policy_snapshot"]
+                if rule.get("enabled", True) and rule.get("is_mandatory", True)
+            )
+            executed_mandatory_count = sum(
+                1
+                for result in rule_results
+                if result.get("is_mandatory") and result.get("status") != "ERROR"
+            )
             if verdict_val == Verdict.SAFE.value:
                 if (
                     call_dict["is_malformed"]
                     or audit["rules_failed"] > 0
                     or audit["rules_total"] == 0
+                    or executed_mandatory_count < mandatory_active_count
                     or len(violations) > 0
                 ):
-                    fc_ce.append(ext_id)
+                    append_example(fc_ce, ext_id)
+
+            mandatory_error = any(
+                result.get("is_mandatory") and result.get("status") == "ERROR"
+                for result in rule_results
+            )
+            if (
+                call_dict["is_malformed"]
+                or mandatory_error
+                or audit["rules_total"] == 0
+            ) and verdict_val != Verdict.EVALUATION_FAILED.value:
+                append_example(masking_ce, f"{ext_id}:verdict={verdict_val}")
 
             # 2. Policy snapshot hash integrity
             snapshot = audit["policy_snapshot"]
             recomputed_hash = compute_policy_hash(snapshot)
             if recomputed_hash != audit["policy_hash"]:
-                hash_ce.append(f"{ext_id}:stored={audit['policy_hash'][:10]},calc={recomputed_hash[:10]}")
+                append_example(
+                    hash_ce,
+                    f"{ext_id}:stored={audit['policy_hash'][:10]},calc={recomputed_hash[:10]}",
+                )
 
             # 3. Evidence grounding against stored turns
             turns = call_dict["turns"]
@@ -223,18 +262,36 @@ class InvariantVerifier:
                 total_violations_checked += 1
                 t_idx = v["turn_index"]
                 if t_idx is None or t_idx < 0 or t_idx >= len(turns):
-                    ground_ce.append(f"{ext_id}:{v['rule_code']}:bad_turn={t_idx}")
+                    append_example(ground_ce, f"{ext_id}:{v['rule_code']}:bad_turn={t_idx}")
                     continue
                 t_text = turns[t_idx]["text"]
                 excerpt = v["matched_excerpt"]
                 cs, ce_idx = v["char_start"], v["char_end"]
                 if not excerpt:
-                    ground_ce.append(f"{ext_id}:{v['rule_code']}:empty_excerpt")
+                    append_example(ground_ce, f"{ext_id}:{v['rule_code']}:empty_excerpt")
                 elif cs is not None and ce_idx is not None:
                     if cs < 0 or ce_idx > len(t_text) or t_text[cs:ce_idx] != excerpt:
-                        ground_ce.append(f"{ext_id}:{v['rule_code']}:span_mismatch")
+                        append_example(ground_ce, f"{ext_id}:{v['rule_code']}:span_mismatch")
                 elif excerpt not in t_text:
-                    ground_ce.append(f"{ext_id}:{v['rule_code']}:excerpt_not_in_turn")
+                    append_example(ground_ce, f"{ext_id}:{v['rule_code']}:excerpt_not_in_turn")
+            for evidence in review_evidences:
+                total_violations_checked += 1
+                t_idx = evidence["turn_index"]
+                if t_idx is None or t_idx < 0 or t_idx >= len(turns):
+                    append_example(ground_ce, f"{ext_id}:{evidence['rule_code']}:bad_review_turn={t_idx}")
+                    continue
+                text = turns[t_idx]["text"]
+                start, end = evidence["char_start"], evidence["char_end"]
+                excerpt = evidence["matched_excerpt"]
+                if (
+                    not excerpt
+                    or start is None
+                    or end is None
+                    or start < 0
+                    or end > len(text)
+                    or text[start:end] != excerpt
+                ):
+                    append_example(ground_ce, f"{ext_id}:{evidence['rule_code']}:review_span_mismatch")
 
             # 4. Severity & risk score consistency
             ev_objs = [
@@ -256,10 +313,13 @@ class InvariantVerifier:
             exp_max = max_severity_of(ev_objs)
             exp_risk = compute_risk_score(v_enum, ev_objs)
             if (exp_max.value if exp_max else None) != audit["max_severity"] or audit["risk_score"] != exp_risk:
-                sev_ce.append(f"{ext_id}:sev_or_risk_mismatch")
+                append_example(sev_ce, f"{ext_id}:sev_or_risk_mismatch")
 
-            # 5. Deterministic replay from stored snapshot (only when stored payload wasn't a test-injected failure)
+            # 5. Full deterministic replay, excluding nondeterministic duration fields
             if audit.get("replay_verifiable", True):
+                if any("evidences" not in result for result in rule_results):
+                    append_example(replay_ce, f"{ext_id}:legacy replay record lacks per-rule evidence")
+                    continue
                 raw_payload = call_dict.get("raw_payload") or {
                     "external_call_id": call_dict["external_call_id"],
                     "agent_id": call_dict["agent_id"],
@@ -272,65 +332,226 @@ class InvariantVerifier:
                     policy_snapshot=snapshot,
                     policy_version=audit["policy_version"],
                 )
-                if (
-                    replayed.verdict.value != verdict_val
-                    or replayed.risk_score != audit["risk_score"]
-                    or len(replayed.violations) != len(violations)
-                ):
-                    replay_ce.append(f"{ext_id}:replay={replayed.verdict.value}/stored={verdict_val}")
+                expected = {
+                    "status": audit["status"],
+                    "verdict": verdict_val,
+                    "risk_score": audit["risk_score"],
+                    "max_severity": audit["max_severity"],
+                    "policy_hash": audit["policy_hash"],
+                    "transcript_hash": audit["transcript_hash"],
+                    "engine_version": audit["engine_version"],
+                    "policy_version": audit["policy_version"],
+                    "policy_snapshot": snapshot,
+                    "rules_total": audit["rules_total"],
+                    "rules_executed": audit["rules_executed"],
+                    "rules_failed": audit["rules_failed"],
+                    "failure_reason": audit["failure_reason"],
+                    "contextual_note": audit["contextual_note"],
+                    "evaluation_results": _stable_rule_results(rule_results),
+                    "violations": [_stable_evidence(v) for v in violations],
+                    "review_evidences": [_stable_evidence(v) for v in review_evidences],
+                }
+                actual = _outcome_comparison(replayed, raw_payload)
+                if actual != expected:
+                    append_example(replay_ce, f"{ext_id}:full replay differs from persisted result")
 
-        # 6. Audit Accounting Conservation
-        sum_verdicts = sum(verdict_counts.values())
-        acct_ok = sum_verdicts == len(records)
-        acct_ce: list[str] = []
-        if not acct_ok:
-            acct_ce.append(f"sum_verdicts={sum_verdicts} != records={len(records)}")
-        if total_distinct_audited_calls is not None and total_distinct_audited_calls > len(records):
-            acct_ok = False
-            acct_ce.append(f"distinct_audited={total_distinct_audited_calls} > audit_runs={len(records)}")
+        accounting = call_accounting or {}
+        total_calls = int(accounting.get("total_calls", record_count))
+        state_counts: dict[str, int] = accounting.get("state_counts", {})
+        accounted_calls = sum(state_counts.values()) if state_counts else record_count
+        distinct_audited_calls = int(accounting.get("distinct_audited_calls", record_count))
+        accounting_examples = list(accounting.get("counterexamples", []))[:10]
+        terminal_states = {"COMPLETED", "FAILED", "SKIPPED", "PENDING"}
+        invalid_states = [state for state in state_counts if state not in terminal_states]
+        if invalid_states:
+            append_example(accounting_examples, f"unknown call states: {invalid_states}")
+        if accounted_calls != total_calls:
+            append_example(accounting_examples, f"states={accounted_calls} != calls={total_calls}")
+        if distinct_audited_calls != state_counts.get("COMPLETED", 0) + state_counts.get("FAILED", 0):
+            append_example(
+                accounting_examples,
+                "audited call count does not equal COMPLETED plus FAILED call states",
+            )
+        if sum(audit_status_counts.values()) != record_count:
+            append_example(accounting_examples, "audit run status counts do not reconcile")
+        if any(state not in {"COMPLETED", "FAILED"} for state in audit_status_counts):
+            append_example(accounting_examples, f"nonterminal audit run status: {audit_status_counts}")
 
-        n = len(records)
+        completeness_examples = list(accounting.get("counterexamples", []))[:10]
+        for state in invalid_states:
+            append_example(completeness_examples, f"unknown call state: {state}")
+        if state_counts.get("SKIPPED", 0):
+            append_example(completeness_examples, f"{state_counts['SKIPPED']} calls have explicitly skipped audits")
+        if state_counts.get("PENDING", 0):
+            append_example(completeness_examples, f"{state_counts['PENDING']} calls remain pending")
+
+        n = record_count
         return [
             InvariantCheckResult(
                 name="FAIL_CLOSED_COMPLETENESS",
-                description="No SAFE verdict exists for malformed inputs, rule failures, empty rulesets, or non-zero violations.",
+                description="SAFE requires valid input, every mandatory rule executed, and no failures or violations.",
                 passed=len(fc_ce) == 0,
                 checked_count=n,
-                counterexamples=tuple(fc_ce[:10]),
+                counterexamples=tuple(fc_ce),
+            ),
+            InvariantCheckResult(
+                name="NO_SILENT_ERROR_MASKING",
+                description="Malformed calls, empty rulesets, and mandatory evaluator errors must never be reported as SAFE.",
+                passed=len(masking_ce) == 0,
+                checked_count=n,
+                counterexamples=tuple(masking_ce),
+            ),
+            InvariantCheckResult(
+                name="CALL_AUDIT_COMPLETENESS",
+                description="Every persisted call must have a terminal audit attempt; skipped and pending calls are surfaced.",
+                passed=len(completeness_examples) == 0,
+                checked_count=total_calls,
+                counterexamples=tuple(completeness_examples),
             ),
             InvariantCheckResult(
                 name="IMMUTABLE_POLICY_SNAPSHOT_INTEGRITY",
                 description="Stored policy_hash matches canonical SHA-256 of the immutable policy_snapshot_json.",
                 passed=len(hash_ce) == 0,
                 checked_count=n,
-                counterexamples=tuple(hash_ce[:10]),
+                counterexamples=tuple(hash_ce),
             ),
             InvariantCheckResult(
                 name="EVIDENCE_GROUNDING",
-                description="All persisted violations reference valid turn bounds and exact transcript substrings.",
+                description="Persisted violations and review evidence reference valid turns and exact transcript spans.",
                 passed=len(ground_ce) == 0,
                 checked_count=total_violations_checked,
-                counterexamples=tuple(ground_ce[:10]),
+                counterexamples=tuple(ground_ce),
             ),
             InvariantCheckResult(
                 name="SEVERITY_AND_RISK_CONSISTENCY",
                 description="Persisted max_severity and risk_score strictly match the deterministic aggregation formula.",
                 passed=len(sev_ce) == 0,
                 checked_count=n,
-                counterexamples=tuple(sev_ce[:10]),
+                counterexamples=tuple(sev_ce),
             ),
             InvariantCheckResult(
                 name="REPLAY_DETERMINISM",
                 description="Replaying persisted calls against their stored policy snapshots reproduces identical verdicts and scores.",
                 passed=len(replay_ce) == 0,
                 checked_count=n,
-                counterexamples=tuple(replay_ce[:10]),
+                counterexamples=tuple(replay_ce),
             ),
             InvariantCheckResult(
                 name="AUDIT_ACCOUNTING_CONSERVATION",
-                description="Sum of explicit verdicts equals total audited runs with zero uncategorized states.",
-                passed=acct_ok,
-                checked_count=n,
-                counterexamples=tuple(acct_ce[:10]),
+                description="Call terminal states, distinct audited calls, and terminal audit-run states reconcile.",
+                passed=len(accounting_examples) == 0,
+                checked_count=total_calls,
+                counterexamples=tuple(accounting_examples),
             ),
         ]
+
+
+def _stable_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "rule_code": evidence["rule_code"],
+        "rule_name": evidence["rule_name"],
+        "category": evidence["category"],
+        "severity": evidence["severity"],
+        "turn_index": evidence["turn_index"],
+        "speaker": evidence["speaker"],
+        "char_start": evidence["char_start"],
+        "char_end": evidence["char_end"],
+        "matched_excerpt": evidence["matched_excerpt"],
+        "explanation": evidence["explanation"],
+        "review_required": bool(evidence.get("review_required", False)),
+    }
+
+
+def _stable_rule_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "rule_code": result["rule_code"],
+            "rule_type": result["rule_type"],
+            "is_mandatory": result["is_mandatory"],
+            "status": result["status"],
+            "violation_count": result["violation_count"],
+            "error_message": result.get("error_message"),
+            "evidences": [_stable_evidence(evidence) for evidence in result.get("evidences", [])],
+        }
+        for result in results
+    ]
+
+
+def _outcome_comparison(outcome: AuditOutcome, raw_payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": outcome.status.value,
+        "verdict": outcome.verdict.value,
+        "risk_score": outcome.risk_score,
+        "max_severity": outcome.max_severity.value if outcome.max_severity else None,
+        "policy_hash": outcome.policy_hash,
+        "transcript_hash": outcome.payload_hash,
+        "engine_version": outcome.engine_version,
+        "policy_version": outcome.policy_version,
+        "policy_snapshot": outcome.policy_snapshot,
+        "rules_total": outcome.rules_total,
+        "rules_executed": outcome.rules_executed,
+        "rules_failed": outcome.rules_failed,
+        "failure_reason": outcome.failure_reason,
+        "contextual_note": outcome.contextual_note,
+        "evaluation_results": _stable_rule_results(
+            [
+                {
+                    "rule_code": result.rule_code,
+                    "rule_type": result.rule_type.value,
+                    "is_mandatory": result.is_mandatory,
+                    "status": result.status.value,
+                    "violation_count": len(result.evidences),
+                    "error_message": result.error_message,
+                    "evidences": [
+                        {
+                            "rule_code": evidence.rule_code,
+                            "rule_name": evidence.rule_name,
+                            "category": evidence.category,
+                            "severity": evidence.severity.value,
+                            "turn_index": evidence.turn_index,
+                            "speaker": evidence.speaker,
+                            "char_start": evidence.char_start,
+                            "char_end": evidence.char_end,
+                            "matched_excerpt": evidence.matched_excerpt,
+                            "explanation": evidence.explanation,
+                            "review_required": evidence.review_required,
+                        }
+                        for evidence in result.evidences
+                    ],
+                }
+                for result in outcome.rule_results
+            ]
+        ),
+        "violations": [
+            {
+                "rule_code": evidence.rule_code,
+                "rule_name": evidence.rule_name,
+                "category": evidence.category,
+                "severity": evidence.severity.value,
+                "turn_index": evidence.turn_index,
+                "speaker": evidence.speaker,
+                "char_start": evidence.char_start,
+                "char_end": evidence.char_end,
+                "matched_excerpt": evidence.matched_excerpt,
+                "explanation": evidence.explanation,
+                "review_required": evidence.review_required,
+            }
+            for evidence in outcome.violations
+        ],
+        "review_evidences": [
+            {
+                "rule_code": evidence.rule_code,
+                "rule_name": evidence.rule_name,
+                "category": evidence.category,
+                "severity": evidence.severity.value,
+                "turn_index": evidence.turn_index,
+                "speaker": evidence.speaker,
+                "char_start": evidence.char_start,
+                "char_end": evidence.char_end,
+                "matched_excerpt": evidence.matched_excerpt,
+                "explanation": evidence.explanation,
+                "review_required": evidence.review_required,
+            }
+            for evidence in outcome.review_evidences
+        ],
+    }

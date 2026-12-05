@@ -14,7 +14,7 @@ import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 
@@ -84,10 +84,36 @@ class DatabaseManager:
             session.close()
 
     def create_all(self) -> None:
-        """Create database tables if they do not exist."""
+        """Create tables and apply small additive migrations for existing databases."""
         from yubi_safety.db.orm import Base
 
         Base.metadata.create_all(bind=self.engine)
+        columns = {column["name"] for column in inspect(self.engine).get_columns("calls")}
+        if "audit_state" not in columns:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE calls ADD COLUMN audit_state "
+                        "VARCHAR(24) NOT NULL DEFAULT 'SKIPPED'"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "UPDATE calls SET audit_state = COALESCE("
+                        "(SELECT CASE WHEN ar.status = 'FAILED' THEN 'FAILED' ELSE 'COMPLETED' END "
+                        "FROM audit_runs ar WHERE ar.call_id = calls.id "
+                        "ORDER BY ar.created_at DESC, ar.id DESC LIMIT 1), 'SKIPPED')"
+                    )
+                )
+        audit_columns = {column["name"] for column in inspect(self.engine).get_columns("audit_runs")}
+        if "review_evidence_json" not in audit_columns:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE audit_runs ADD COLUMN review_evidence_json "
+                        "TEXT NOT NULL DEFAULT '[]'"
+                    )
+                )
 
     def dispose(self) -> None:
         """Dispose connection pool."""

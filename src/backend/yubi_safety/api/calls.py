@@ -52,6 +52,7 @@ def ingest_call(
         "external_call_id": call_orm.external_call_id,
         "payload_hash": call_orm.payload_hash,
         "is_malformed": call_orm.is_malformed,
+        "audit_state": call_orm.audit_state,
         "audit_run": repo._audit_run_dict(run_orm) if run_orm else None,
     }
 
@@ -78,6 +79,7 @@ def ingest_batch(
                 {
                     "external_call_id": call_orm.external_call_id,
                     "status": tag,
+                    "audit_state": call_orm.audit_state,
                     "verdict": run_orm.verdict if run_orm else None,
                     "risk_score": run_orm.risk_score if run_orm else None,
                 }

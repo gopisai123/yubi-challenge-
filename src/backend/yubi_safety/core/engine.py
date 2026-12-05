@@ -7,7 +7,12 @@ import time
 from typing import Any
 
 from yubi_safety import ENGINE_VERSION
-from yubi_safety.core.compiler import CompiledPolicySet, CompiledRuleEntry, compile_policy_snapshot
+from yubi_safety.core.compiler import (
+    CompiledPolicySet,
+    CompiledRuleEntry,
+    compile_policy_snapshot,
+    deep_thaw,
+)
 from yubi_safety.core.contextual import ContextualAnalyzer
 from yubi_safety.core.models import (
     SEVERITY_RANK,
@@ -64,7 +69,7 @@ class SafetyAuditEngine:
     def __init__(
         self,
         *,
-        contextual_mode: str = "disabled",
+        contextual_mode: str = "heuristic",
         rule_timeout_ms: float = 250.0,
         max_turns: int = 500,
         max_turn_chars: int = 20000,
@@ -98,7 +103,7 @@ class SafetyAuditEngine:
         """
         t0 = time.perf_counter()
         active_rules = policy.active_rules
-        snapshot_list = list(policy.canonical_snapshot)
+        snapshot_list = deep_thaw(policy.canonical_snapshot)
 
         # Fail-closed guard 1: Malformed or incomplete call input
         if call.is_malformed:
@@ -151,6 +156,7 @@ class SafetyAuditEngine:
 
         rule_results: list[RuleEvalResult] = []
         all_violations: list[EvidenceSpan] = []
+        all_review_evidences: list[EvidenceSpan] = []
         mandatory_failures: list[str] = []
         optional_failures: list[str] = []
         rules_executed = 0
@@ -169,7 +175,8 @@ class SafetyAuditEngine:
             else:
                 rules_executed += 1
                 if r_res.evidences:
-                    all_violations.extend(r_res.evidences)
+                    all_violations.extend(e for e in r_res.evidences if not e.review_required)
+                    all_review_evidences.extend(e for e in r_res.evidences if e.review_required)
 
         # Deterministic sorting of violations for reproducible replay ordering
         sorted_violations = tuple(
@@ -194,7 +201,7 @@ class SafetyAuditEngine:
             verdict = Verdict.VIOLATION
             status = AuditStatus.COMPLETED
             failure_reason = "; ".join(optional_failures) if optional_failures else None
-        elif optional_failures or ctx.escalate_to_review:
+        elif all_review_evidences or optional_failures or ctx.escalate_to_review:
             verdict = Verdict.REVIEW_REQUIRED
             status = AuditStatus.COMPLETED
             failure_reason = "; ".join(optional_failures) if optional_failures else None
@@ -226,6 +233,16 @@ class SafetyAuditEngine:
             duration_ms=round(elapsed, 3),
             rule_results=tuple(rule_results),
             violations=sorted_violations,
+            review_evidences=tuple(
+                sorted(
+                    all_review_evidences,
+                    key=lambda v: (
+                        v.turn_index if v.turn_index is not None else -1,
+                        v.char_start if v.char_start is not None else -1,
+                        v.rule_code,
+                    ),
+                )
+            ),
         )
 
     def evaluate_raw(self, raw_call: dict[str, Any], policy: CompiledPolicySet) -> tuple[NormalizedCall, AuditOutcome]:
@@ -270,9 +287,7 @@ class SafetyAuditEngine:
             evidences = entry.evaluator.evaluate(call)
             elapsed_ms = (time.perf_counter() - r0) * 1000.0
             if elapsed_ms > self._rule_timeout_ms:
-                raise TimeoutError(
-                    f"Rule {entry.rule_code} exceeded timeout ({elapsed_ms:.2f}ms > {self._rule_timeout_ms}ms)"
-                )
+                raise TimeoutError(f"Rule {entry.rule_code} exceeded configured timeout")
 
             status = RuleExecutionStatus.TRIGGERED if evidences else RuleExecutionStatus.PASSED
             return RuleEvalResult(

@@ -44,6 +44,7 @@ class CallORM(Base):
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     is_malformed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     malformed_reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    audit_state: Mapped[str] = mapped_column(String(24), nullable=False, default="SKIPPED", server_default="SKIPPED")
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     audit_runs: Mapped[list[AuditRunORM]] = relationship(
@@ -116,6 +117,7 @@ class AuditRunORM(Base):
     rules_failed: Mapped[int] = mapped_column(Integer, nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     contextual_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    review_evidence_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default="[]")
     evaluation_results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
     replay_verifiable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -126,7 +128,7 @@ class AuditRunORM(Base):
     violations: Mapped[list[ViolationORM]] = relationship(
         back_populates="audit_run",
         cascade="all, delete-orphan",
-        order_by="ViolationORM.turn_index.asc()",
+        order_by="(ViolationORM.turn_index.asc(), ViolationORM.char_start.asc(), ViolationORM.rule_code.asc(), ViolationORM.id.asc())",
     )
 
 

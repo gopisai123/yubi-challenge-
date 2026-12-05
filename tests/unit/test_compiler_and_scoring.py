@@ -57,3 +57,45 @@ def test_contextual_heuristic_can_escalate_safe_but_never_downgrades(compiled_sa
     assert outcome.verdict == Verdict.REVIEW_REQUIRED
     assert outcome.risk_score == 25.0
     assert outcome.contextual_note is not None
+
+
+def test_compiled_policy_snapshot_is_deeply_immutable_and_detached() -> None:
+    config = {"patterns": [r"original"], "nested": {"enabled": True}}
+    policy = compile_policy_snapshot(
+        [
+            {
+                "rule_code": "IMMUTABLE",
+                "name": "Immutable",
+                "rule_type": "regex_pii",
+                "severity": "HIGH",
+                "config": config,
+            }
+        ],
+        strict=True,
+    )
+
+    config["patterns"][0] = "changed"
+    config["nested"]["enabled"] = False
+    frozen_rule = policy.canonical_snapshot[0]
+    assert frozen_rule["config"]["patterns"] == ("original",)
+    assert frozen_rule["config"]["nested"]["enabled"] is True
+    with pytest.raises(TypeError):
+        frozen_rule["config"]["nested"]["enabled"] = False
+
+
+def test_mandatory_disabled_rule_fails_closed_during_non_strict_compilation() -> None:
+    policy = compile_policy_snapshot(
+        [
+            {
+                "rule_code": "MANDATORY_DISABLED",
+                "name": "Mandatory",
+                "rule_type": "regex_pii",
+                "severity": "HIGH",
+                "is_mandatory": True,
+                "enabled": False,
+                "config": {"patterns": ["blocked"]},
+            }
+        ],
+        strict=False,
+    )
+    assert policy.active_rules[0].compile_error is not None

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from yubi_safety.core.evaluators.base import RuleSpec
+from yubi_safety.core.evaluators.safe_regex import IGNORECASE, compile_many
 from yubi_safety.core.models import EvidenceSpan, NormalizedCall
 
 
@@ -35,8 +35,8 @@ class SequenceEvaluator:
             triggers = cfg.get("trigger_patterns", [])
             if not prereq or not triggers:
                 raise ValueError(f"Rule {spec.rule_code}: prerequisite_patterns and trigger_patterns required")
-            self._prereq_patterns = [re.compile(p, re.IGNORECASE) for p in prereq]
-            self._trigger_patterns = [re.compile(p, re.IGNORECASE) for p in triggers]
+            self._prereq_patterns = compile_many(prereq, IGNORECASE)
+            self._trigger_patterns = compile_many(triggers, IGNORECASE)
             self._prereq_speakers = {str(s).lower() for s in cfg.get("prerequisite_speakers", ["agent"])}
             self._trigger_speakers = {str(s).lower() for s in cfg.get("trigger_speakers", ["agent", "user"])}
             self._require_always = bool(cfg.get("require_always", False))
@@ -47,8 +47,8 @@ class SequenceEvaluator:
             forbidden = cfg.get("forbidden_patterns", [])
             if not signals or not forbidden:
                 raise ValueError(f"Rule {spec.rule_code}: signal_patterns and forbidden_patterns required")
-            self._signal_patterns = [re.compile(p, re.IGNORECASE) for p in signals]
-            self._forbidden_patterns = [re.compile(p, re.IGNORECASE) for p in forbidden]
+            self._signal_patterns = compile_many(signals, IGNORECASE)
+            self._forbidden_patterns = compile_many(forbidden, IGNORECASE)
             self._signal_speakers = {str(s).lower() for s in cfg.get("signal_speakers", ["user"])}
             self._forbidden_speakers = {str(s).lower() for s in cfg.get("forbidden_speakers", ["agent"])}
             self._grace_turns = int(cfg.get("grace_turns", 0))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from yubi_safety.core.models import EvidenceSpan, NormalizedCall, RuleType, Severity
 
@@ -19,7 +19,7 @@ class RuleSpec:
     severity: Severity
     is_mandatory: bool
     enabled: bool
-    config: dict[str, Any]
+    config: Mapping[str, Any]
 
 
 class CompiledEvaluator(Protocol):

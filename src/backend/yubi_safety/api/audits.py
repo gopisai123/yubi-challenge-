@@ -74,6 +74,7 @@ def sandbox_audit(
         "rules_executed": outcome.rules_executed,
         "rules_failed": outcome.rules_failed,
         "failure_reason": outcome.failure_reason,
+        "contextual_note": outcome.contextual_note,
         "duration_ms": outcome.duration_ms,
         "rule_results": [
             {
@@ -84,6 +85,22 @@ def sandbox_audit(
                 "duration_ms": r.duration_ms,
                 "error_message": r.error_message,
                 "violation_count": len(r.evidences),
+                "evidences": [
+                    {
+                        "rule_code": evidence.rule_code,
+                        "rule_name": evidence.rule_name,
+                        "category": evidence.category,
+                        "severity": evidence.severity.value,
+                        "turn_index": evidence.turn_index,
+                        "speaker": evidence.speaker,
+                        "char_start": evidence.char_start,
+                        "char_end": evidence.char_end,
+                        "matched_excerpt": evidence.matched_excerpt,
+                        "explanation": evidence.explanation,
+                        "review_required": evidence.review_required,
+                    }
+                    for evidence in r.evidences
+                ],
             }
             for r in outcome.rule_results
         ],
@@ -101,6 +118,22 @@ def sandbox_audit(
                 "explanation": v.explanation,
             }
             for v in outcome.violations
+        ],
+        "review_evidences": [
+            {
+                "rule_code": v.rule_code,
+                "rule_name": v.rule_name,
+                "category": v.category,
+                "severity": v.severity.value,
+                "turn_index": v.turn_index,
+                "speaker": v.speaker,
+                "char_start": v.char_start,
+                "char_end": v.char_end,
+                "matched_excerpt": v.matched_excerpt,
+                "explanation": v.explanation,
+                "review_required": v.review_required,
+            }
+            for v in outcome.review_evidences
         ],
         "invariants": [
             {

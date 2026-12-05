@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
+    environment:
+      YUBI_API_TOKEN: ${YUBI_API_TOKEN:?Set YUBI_API_TOKEN to a random value of at least 32 characters}
     volumes:
       - yubi_storage:/app/storage
     restart: unless-stopped

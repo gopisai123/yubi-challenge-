@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import {
   Activity,
@@ -13,6 +14,7 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "@/api/client";
+import { useAuth } from "@/auth/useAuth";
 import type { HealthResponse } from "@/api/types";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +34,21 @@ export function Layout() {
     return window.localStorage.getItem("yubi-theme") === "dark";
   });
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const { token, isAuthenticated, authenticate, disconnect } = useAuth();
+
+  function saveToken(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = tokenInput.trim();
+    if (token.length < 32) {
+      setTokenError("The bearer token must contain at least 32 characters.");
+      return;
+    }
+    authenticate(token);
+    setTokenInput("");
+    setTokenError(null);
+  }
 
   useEffect(() => {
     const root = document.documentElement;
@@ -45,6 +62,10 @@ export function Layout() {
   }, [dark]);
 
   useEffect(() => {
+    if (!token) {
+      setHealth(null);
+      return;
+    }
     let active = true;
     api
       .getHealth()
@@ -57,7 +78,52 @@ export function Layout() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [token]);
+
+  if (!isAuthenticated) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+        <section className="w-full max-w-md rounded-lg border border-border bg-card p-6">
+          <div className="mb-5 flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold leading-tight">Yubi Safety</h1>
+              <p className="text-xs text-muted-foreground">Connect to your safety intelligence API</p>
+            </div>
+          </div>
+          <form onSubmit={saveToken} className="space-y-3">
+            <div>
+              <label htmlFor="api-token" className="mb-1 block text-sm font-medium">
+                API bearer token
+              </label>
+              <input
+                id="api-token"
+                type="password"
+                autoComplete="off"
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                aria-describedby={tokenError ? "api-token-error" : undefined}
+              />
+              {tokenError && (
+                <p id="api-token-error" role="alert" className="mt-1 text-sm text-destructive">
+                  {tokenError}
+                </p>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            >
+              Connect
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground md:flex-row">
@@ -134,6 +200,15 @@ export function Layout() {
 
       <main className="min-w-0 flex-1 p-4 md:p-6 lg:p-8">
         <div className="mx-auto max-w-7xl">
+          <div className="mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={disconnect}
+              className="rounded-md border border-border px-4 py-2 text-sm font-medium hover:bg-muted"
+            >
+              Disconnect
+            </button>
+          </div>
           <Outlet />
         </div>
       </main>

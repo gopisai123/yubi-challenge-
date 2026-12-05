@@ -103,6 +103,7 @@ class EvidenceSpan:
     char_end: int | None
     matched_excerpt: str
     explanation: str
+    review_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,4 +143,5 @@ class AuditOutcome:
     duration_ms: float
     rule_results: tuple[RuleEvalResult, ...] = ()
     violations: tuple[EvidenceSpan, ...] = ()
+    review_evidences: tuple[EvidenceSpan, ...] = ()
     metadata_flags: tuple[str, ...] = ()

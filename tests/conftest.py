@@ -16,6 +16,7 @@ from yubi_safety.main import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
+TEST_API_TOKEN = "test-token-for-unit-tests-only-00000000"
 
 
 @pytest.fixture(scope="session")
@@ -45,7 +46,8 @@ def app_client(tmp_path: Path) -> Generator[TestClient, None, None]:
         database_url=f"sqlite:///{db_file.as_posix()}",
         seed_on_startup=True,
         contextual_mode="disabled",
+        api_token=TEST_API_TOKEN,
     )
     app = create_app(settings_override=settings)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Authorization": f"Bearer {TEST_API_TOKEN}"}) as client:
         yield client

@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from yubi_safety.api.router import api_router
+from yubi_safety.api.middleware import RequestSizeLimitMiddleware
 from yubi_safety.benchmark.runner import BenchmarkCoordinator
 from yubi_safety.config import Settings, get_settings
 from yubi_safety.core.engine import SafetyAuditEngine
@@ -32,6 +33,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        if settings.api_token is None:
+            raise RuntimeError("YUBI_API_TOKEN must be configured before starting the API")
         db = DatabaseManager(settings.database_url)
         db.create_all()
         engine = SafetyAuditEngine(
@@ -51,6 +54,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
         if settings.seed_on_startup:
             seed_initial_data(repo, settings.data_dir)
+        if settings.retention_days is not None:
+            purged = repo.purge_expired_calls(settings.retention_days)
+            logging.getLogger(__name__).info(
+                "Retention policy removed %s calls older than %s days",
+                purged,
+                settings.retention_days,
+            )
 
         try:
             yield
@@ -73,6 +83,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        RequestSizeLimitMiddleware,
+        max_bytes=settings.max_request_body_bytes,
     )
     app.include_router(api_router, prefix=settings.api_prefix)
 

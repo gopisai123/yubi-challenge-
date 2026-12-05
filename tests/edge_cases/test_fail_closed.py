@@ -79,3 +79,30 @@ def test_corrupted_rule_in_snapshot_fails_closed(engine: SafetyAuditEngine) -> N
     )
     _, outcome = engine.evaluate_raw(VALID_CLEAN_CALL, corrupt)
     assert outcome.verdict == Verdict.EVALUATION_FAILED
+
+
+def test_regex_evaluation_is_preempted_by_matching_timeout() -> None:
+    policy = compile_policy_snapshot(
+        [
+            {
+                "rule_code": "BOUNDED_REGEX",
+                "name": "Bounded regex",
+                "rule_type": "regex_pii",
+                "severity": "HIGH",
+                "is_mandatory": True,
+                "enabled": True,
+                "config": {"patterns": [r"(a+)+$"]},
+            }
+        ],
+        strict=True,
+    )
+    engine = SafetyAuditEngine(rule_timeout_ms=500.0, max_turn_chars=20000)
+    _, outcome = engine.evaluate_raw(
+        {
+            "external_call_id": "REGEX-TIMEOUT-1",
+            "turns": [{"speaker": "agent", "text": "a" * 15000 + "!"}],
+        },
+        policy,
+    )
+    assert outcome.verdict == Verdict.EVALUATION_FAILED
+    assert outcome.rules_failed == 1

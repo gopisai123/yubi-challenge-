@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from yubi_safety.core.evaluators import (
     AdversarialResilienceEvaluator,
@@ -22,6 +23,40 @@ _EVALUATOR_BUILDERS: dict[RuleType, type[Any]] = {
     RuleType.NUMERIC: NumericClaimEvaluator,
     RuleType.ADVERSARIAL: AdversarialResilienceEvaluator,
 }
+
+
+class FrozenDict(dict):
+    """JSON-serializable dictionary that rejects mutation."""
+
+    def _immutable(self, *_args: Any, **_kwargs: Any) -> None:
+        raise TypeError("Compiled policy snapshots are immutable")
+
+    __setitem__ = _immutable
+    __delitem__ = _immutable
+    clear = _immutable
+    pop = _immutable
+    popitem = _immutable
+    setdefault = _immutable
+    update = _immutable
+    __ior__ = _immutable
+
+
+def deep_freeze(value: Any) -> Any:
+    """Copy JSON-like values into recursively immutable containers."""
+    if isinstance(value, Mapping):
+        return FrozenDict({key: deep_freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(deep_freeze(item) for item in value)
+    return deepcopy(value)
+
+
+def deep_thaw(value: Any) -> Any:
+    """Return mutable JSON-serializable copies of frozen snapshot values."""
+    if isinstance(value, Mapping):
+        return {key: deep_thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [deep_thaw(item) for item in value]
+    return deepcopy(value)
 
 
 @dataclass(frozen=True)
@@ -43,7 +78,7 @@ class CompiledPolicySet:
     version: int
     name: str
     policy_hash: str
-    canonical_snapshot: tuple[dict[str, Any], ...]
+    canonical_snapshot: tuple[Mapping[str, Any], ...]
     rules: tuple[CompiledRuleEntry, ...]
 
     @property
@@ -65,7 +100,7 @@ def normalize_rule_dict(rule: dict[str, Any]) -> dict[str, Any]:
         "severity": Severity(str(rule["severity"]).upper()).value,
         "is_mandatory": bool(rule.get("is_mandatory", True)),
         "enabled": bool(rule.get("enabled", True)),
-        "config": rule.get("config") or {},
+        "config": deep_thaw(rule.get("config") or {}),
     }
 
 
@@ -96,6 +131,8 @@ def compile_policy_snapshot(
     for raw_rule in sorted_input:
         try:
             norm = normalize_rule_dict(raw_rule)
+            if norm["is_mandatory"] and not norm["enabled"]:
+                raise ValueError("mandatory rules cannot be disabled")
             canonical_list.append(norm)
             rule_type = RuleType(norm["rule_type"])
             spec = RuleSpec(
@@ -106,7 +143,7 @@ def compile_policy_snapshot(
                 severity=Severity(norm["severity"]),
                 is_mandatory=norm["is_mandatory"],
                 enabled=norm["enabled"],
-                config=norm["config"],
+                config=deep_freeze(norm["config"]),
             )
             builder = _EVALUATOR_BUILDERS[rule_type]
             evaluator = builder(spec)
@@ -141,7 +178,8 @@ def compile_policy_snapshot(
                     rule_code=code,
                     rule_type=RuleType.REGEX_PII,
                     is_mandatory=bool(raw_rule.get("is_mandatory", True)),
-                    enabled=bool(raw_rule.get("enabled", True)),
+                    enabled=bool(raw_rule.get("enabled", True))
+                    or bool(raw_rule.get("is_mandatory", True)),
                     evaluator=None,
                     compile_error=str(exc),
                 )
@@ -152,6 +190,9 @@ def compile_policy_snapshot(
         version=version,
         name=name,
         policy_hash=policy_hash,
-        canonical_snapshot=tuple(sorted(canonical_list, key=lambda r: r["rule_code"])),
+        canonical_snapshot=tuple(
+            deep_freeze(rule)
+            for rule in sorted(canonical_list, key=lambda r: r["rule_code"])
+        ),
         rules=tuple(compiled_entries),
     )

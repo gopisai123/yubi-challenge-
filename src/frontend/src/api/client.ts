@@ -13,8 +13,10 @@ import type {
   ViolationItem,
   ViolationListResponse,
 } from "./types";
+import { clearApiToken, getApiToken } from "@/auth/session";
 
 const BASE = "/api/v1";
+export { API_TOKEN_STORAGE_KEY, clearApiToken, setApiToken } from "@/auth/session";
 
 export class ApiError extends Error {
   status: number;
@@ -28,13 +30,11 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  headers.set("Content-Type", "application/json");
+  const token = getApiToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${BASE}${path}`, { ...init, headers });
 
   const text = await res.text();
   let parsed: unknown = null;
@@ -47,6 +47,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
+    if (res.status === 401) clearApiToken();
     const detail = (parsed as { detail?: unknown } | null)?.detail ?? parsed ?? res.statusText;
     const msg =
       typeof detail === "string"

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from yubi_safety.core.evaluators.base import RuleSpec
+from yubi_safety.core.evaluators.safe_regex import IGNORECASE, compile_many
 from yubi_safety.core.models import EvidenceSpan, NormalizedCall
 
 
@@ -32,19 +32,19 @@ class RegexPiiEvaluator:
         self.spec = spec
         cfg: dict[str, Any] = spec.config
         patterns = cfg.get("patterns")
-        if not isinstance(patterns, list) or not patterns:
+        if not isinstance(patterns, (list, tuple)) or not patterns:
             raise ValueError(f"Rule {spec.rule_code}: 'patterns' must be a non-empty list")
 
-        flags = 0 if cfg.get("case_sensitive", False) else re.IGNORECASE
-        self._patterns = [re.compile(p, flags) for p in patterns]
+        flags = 0 if cfg.get("case_sensitive", False) else IGNORECASE
+        self._patterns = compile_many(patterns, flags)
 
         exclusions = cfg.get("exclude_patterns", [])
-        if not isinstance(exclusions, list):
+        if not isinstance(exclusions, (list, tuple)):
             raise ValueError(f"Rule {spec.rule_code}: 'exclude_patterns' must be a list")
-        self._exclusions = [re.compile(p, flags) for p in exclusions]
+        self._exclusions = compile_many(exclusions, flags)
 
         target_speakers = cfg.get("target_speakers", ["agent"])
-        if not isinstance(target_speakers, list) or not target_speakers:
+        if not isinstance(target_speakers, (list, tuple)) or not target_speakers:
             raise ValueError(f"Rule {spec.rule_code}: 'target_speakers' must be a non-empty list")
         self._target_speakers = {str(s).lower() for s in target_speakers}
 
