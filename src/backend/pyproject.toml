@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yubi-safety-intelligence"
+version = "1.0.0"
+description = "Deterministic AI Voice Agent Safety Auditing & Invariant Verification Framework"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["../../tests"]
+addopts = "-q"

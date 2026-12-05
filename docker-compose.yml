@@ -1,0 +1,13 @@
+services:
+  yubi-safety:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - yubi_storage:/app/storage
+    restart: unless-stopped
+
+volumes:
+  yubi_storage:
